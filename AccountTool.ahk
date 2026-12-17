@@ -33,6 +33,7 @@ TABS := [
 ; ---- Excel file: the first sheet is read. Needs Excel installed. ----
 EXCEL_FILE := ''                                          ; loaded at startup, e.g. 'C:\Data\accounts.xlsx'. '' = wait for the button
 EXCEL_COLS := {account: 'C', devices: 'G', comments: 'H'} ; column letters
+EXCEL_REQUIRED_COL := 'A'                                 ; a row is only added if this column has something in it
 EXCEL_FIRST_ROW := 2                                      ; first row of data (row 1 = headings)
 
 ; ---- Button captions, top to bottom. Add or remove as you like. ----
@@ -72,7 +73,7 @@ LoadExcel(path) {
 	SetTimer(() => ToolTip(), -2000)
 }
 
-/** Reads the first sheet. Returns an Array of [account, devices, comments]; rows where all three are blank are skipped. */
+/** Reads the first sheet. Returns an Array of [account, devices, comments]; rows with nothing in EXCEL_REQUIRED_COL, or with all three blank, are skipped. */
 ReadExcelRows(path) {
 	if !FileExist(path)
 		throw Error('File not found: ' path)
@@ -98,8 +99,11 @@ SheetRows(xl, ws) {
 	cols := [EXCEL_COLS.account, EXCEL_COLS.devices, EXCEL_COLS.comments], data := []
 	for c in cols   ; one read per column is much faster than cell by cell (the extra row keeps it an array)
 		data.Push(ws.Range(c EXCEL_FIRST_ROW ':' c (last + 1)).Value2)
+	req := ws.Range(EXCEL_REQUIRED_COL EXCEL_FIRST_ROW ':' EXCEL_REQUIRED_COL (last + 1)).Value2
 	loop last - EXCEL_FIRST_ROW + 1 {
 		n := A_Index - 1, r := []
+		if Trim(CellText(xl, ws, EXCEL_REQUIRED_COL (EXCEL_FIRST_ROW + n), req[req.MinIndex(1) + n, req.MinIndex(2)]), ' `t`r`n') = ''
+			continue
 		for i, c in cols
 			r.Push(CellText(xl, ws, c (EXCEL_FIRST_ROW + n), data[i][data[i].MinIndex(1) + n, data[i].MinIndex(2)]))
 		if Trim(r[1] r[2] r[3], ' `t`r`n') != ''
