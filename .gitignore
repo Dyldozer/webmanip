@@ -7,3 +7,6 @@ MyFunctions.ahk
 
 # Output of "Run for each row"
 Results/
+
+# Your real closing codes for ClosingTool.ahk (work-specific)
+Codes.ahk
