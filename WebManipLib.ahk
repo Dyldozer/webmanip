@@ -26,6 +26,7 @@ class WebManip {
 		; OnClosed(wm): the page closed itself (window.close()), e.g. a sign-in pop-up that finished.
 		this.OnPopup := 0, this.OnClosed := 0, this.opener := 0, this.closed := false
 		this.DefaultTimeout := 10000
+		this.BusyTimeout := 60000   ; how long an action waits for a frozen page to respond again
 		SplitPath(A_LineFile, , &dir)
 		this.dir := dir
 		if !hostHwnd {
@@ -39,7 +40,7 @@ class WebManip {
 			hostHwnd := g.Hwnd
 		}
 		this.hwnd := hostHwnd
-		dataDir := opts.HasProp('dataDir') ? opts.dataDir : dir '\WebView2Data'
+		dataDir := opts.HasProp('dataDir') ? opts.dataDir : A_Temp '\WebView2Data'
 		; pop-ups must share the opener's environment so they stay linked to it
 		this.env := opts.HasProp('env') ? opts.env
 			: WebView2.CreateEnvironmentAsync(0, dataDir, '', dir '\WebView2Loader.dll').await()
@@ -290,15 +291,14 @@ class WebManip {
 		id := ++this.seq
 		end := A_TickCount + timeout + 6000
 		loop {
-			try r := this.wv.ExecuteScriptAsync('window.__wm ? __wm.exec(' id ',' cmdJson ') : "nohelper"').await(5000)
-			catch
-				r := ''
+			r := this._Send('window.__wm ? __wm.exec(' id ',' cmdJson ') : "nohelper"', id, timeout + 6000)
 			if r = '"ok"'
 				break
 			if A_TickCount > end
 				throw Error('The page is not ready (helper not loaded). Is a page open and finished loading?', -2)
 			Sleep(100)
 		}
+		end := A_TickCount + timeout + 6000   ; a frozen page may have used up the time
 		while !this.results.Has(id) {
 			if A_TickCount > end
 				throw TimeoutError('No response from the page (did it navigate away mid-action?).', -2)
@@ -308,6 +308,29 @@ class WebManip {
 		if !res.Get('ok', 0)
 			throw Error(res.Get('error', 'Action failed.'), -2)
 		return res.Get('value', '')
+	}
+	/**
+	 * Runs the script once and returns the page's reply ('' if it failed). While the page is frozen the
+	 * script is queued or already running, so it must not be sent again: that would repeat the action.
+	 */
+	_Send(script, id, timeout) {
+		start := A_TickCount, limit := Max(timeout, this.BusyTimeout)
+		try p := this.wv.ExecuteScriptAsync(script)
+		catch
+			return ''
+		loop {
+			try return p.await(250)
+			catch TimeoutError {
+				if this.results.Has(id)
+					return '"ok"'
+				if this.closed
+					throw Error('The page was closed before it responded.', -3)
+				if A_TickCount - start > limit
+					throw TimeoutError('The page has been frozen for ' Round(limit / 1000) ' seconds (or is showing a message box). '
+						. 'The action was sent once and may already have been done.', -3)
+			} catch
+				return ''
+		}
 	}
 	_FocusForKeys(target, timeout) {
 		top := DllCall('GetAncestor', 'ptr', this.hwnd, 'uint', 2, 'ptr')
