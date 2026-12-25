@@ -19,8 +19,7 @@
  *   app.Checked()                every ticked row, as an Array of rows (see below)
  *   app.Selected                 the row showing in the boxes, '' if none
  *   app.SelectRow(12)            show Excel row 12 in the boxes; returns that row
- *   row.Row, .Account, .Details, .Start, .Stop, .TechID, .MacsAdd, .MacsRemove, .Codes, .Comments
- *   row.Maintenance, .DropBury, .NotDone      1 = ticked, 0 = not
+ *   row.Row, .Account, .Details, .Start, .Stop, .TechID, .MacsAdd, .MacsRemove, .Codes
  *   CodesIn(row.Codes)           the codes one by one:  for code in CodesIn(row.Codes)
  *   app.Fields['Account'].Value  read/write a box; the names are the same as above
  *   app.Web['Remedy']            the Remedy browser (a WebManip, so .Click, .SetValue, .GetText ... work)
@@ -97,6 +96,14 @@ OpenInACSR(account) {
 		MsgBox('Could not open ACSR:`n`n' e.Message, 'Closing Tool', 'Icon!')
 }
 
+/** The "Close job in ACSR" button. row = the row showing in the boxes. PLACEHOLDER: only shows what would be sent. */
+CloseJobInACSR(row) {
+	if !row
+		return ShowTip('Select a row first.', 2000)
+	ShowTip('Start time: ' row.Start '`nStop time: ' row.Stop '`nTech ID: ' row.TechID
+		'`nClosing codes: ' StrReplace(row.Codes, '`n', ', '), 5000)
+}
+
 /** Shows a tooltip at the mouse and hides it after ms. */
 ShowTip(text, ms) {
 	static hide := () => ToolTip()   ; one timer, so a new tooltip restarts the countdown
@@ -166,8 +173,7 @@ CellText(xl, ws, col, row, v) {
 /** One row of the Excel file, with everything the boxes show for it. */
 class TicketRow {
 	Start := '', Stop := '', TechID := '', Note := ''
-	MacsAdd := '', MacsRemove := '', Codes := '', Comments := ''
-	Maintenance := 0, DropBury := 0, NotDone := 0
+	MacsAdd := '', MacsRemove := '', Codes := ''
 	Ticked := false, Edited := false, parsed := false
 
 	__New(row, account, details) {
@@ -268,17 +274,15 @@ class ClosingApp {
 		for f in [['Account', 'Account number', ''], ['Details', 'Impacted devices and additional details', multi],
 				['Start', 'Start time', ''], ['Stop', 'Stop time', ''], ['TechID', 'Tech ID', ''],
 				['MacsAdd', 'MACs to add (tick to fill)', multi], ['MacsRemove', 'MACs to remove (tick to fill)', multi],
-				['Comments', 'Additional comments', multi], ['Codes', 'Selected codes', multi]] {
+				['Codes', 'Selected codes', multi]] {
 			this.labels[f[1]] := g.Add('Text', '', f[2])
 			this.Fields[f[1]] := g.Add('Edit', f[3])
 			this.Fields[f[1]].OnEvent('Change', ObjBindMethod(this, '_BoxChanged', f[1]))
 		}
 		this.acsrBtn := g.Add('Button', '', 'Open in ACSR')
 		this.acsrBtn.OnEvent('Click', (*) => OpenInACSR(this.Fields['Account'].Value))
-		for f in [['Maintenance', 'Refer to Maintenance'], ['DropBury', 'Refer to Drop Bury'], ['NotDone', 'Not Done']] {
-			this.Fields[f[1]] := g.Add('CheckBox', '', f[2])
-			this.Fields[f[1]].OnEvent('Click', (*) => this._Store())
-		}
+		this.closeBtn := g.Add('Button', '', 'Close job in ACSR')
+		this.closeBtn.OnEvent('Click', (*) => (this._Store(), CloseJobInACSR(this.Selected)))
 		this.note := g.Add('Text', 'cB45309 +0x4080')   ; what the parser guessed or missed; long text ends in ...
 
 		; the MACs in the details, once under each box
@@ -430,7 +434,7 @@ class ClosingApp {
 			row.Parse()
 		this.Selected := row
 		for key, ctl in this.Fields
-			ctl.Value := row ? row.%key% : ctl.Type = 'CheckBox' ? 0 : ''
+			ctl.Value := row ? row.%key% : ''
 		this.note.Value := row && row.Note != '' ? 'Check: ' row.Note : ''
 		this._ListMacs()
 		this._SyncCodes()
@@ -689,8 +693,8 @@ class ClosingApp {
 
 		; the rest has fixed heights, except the details, the MAC lists and the codes list, which share what is left
 		y := m + topH + gap
-		macH := S(46), comH := S(44)
-		free := h - m - y - 6 * lblH - 4 * eh - S(22) - macH - comH - 6 * gap - S(12)
+		macH := S(46), btnH := S(28)
+		free := h - m - y - 6 * lblH - 3 * eh - macH - 3 * gap - S(12)
 		detH := Round(free * 0.36), macListH := Round(free * 0.28), codeH := free - detH - macListH
 
 		acsrW := S(110)
@@ -709,15 +713,13 @@ class ClosingApp {
 			this.macLists[key].Move(px, y + lblH + macH + S(4), half, macListH)
 		}
 		y += lblH + macH + S(4) + macListH + gap
-		for i, key in ['Maintenance', 'DropBury', 'NotDone']
-			this.Fields[key].Move(x + (i - 1) * (third + gap), y, third, S(22))
-		y += S(22) + gap
-		put('Comments', x, y, w, comH), y += lblH + comH + gap
 		codeW := Round(w * 0.64), boxX := x + codeW + gap
 		this.codeLbl.Move(x, y, codeW, lblH)
 		this.codeSearch.Move(x, y + lblH, codeW, eh)
 		this.codeList.Move(x, y + lblH + eh + S(4), codeW, codeH)
 		this.codeList.ModifyCol(2, codeW - S(90) - S(22))
-		put('Codes', boxX, y, w - codeW - gap, eh + S(4) + codeH)
+		boxH := eh + S(4) + codeH - btnH - gap   ; ends higher than the list, to fit the button
+		put('Codes', boxX, y, w - codeW - gap, boxH)
+		this.closeBtn.Move(boxX, y + lblH + boxH + gap, w - codeW - gap, btnH)
 	}
 }
