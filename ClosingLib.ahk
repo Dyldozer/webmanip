@@ -5,7 +5,7 @@
  * Same behavior as in ExcelRowEditor.ahk (Ahk-projects).
  ***********************************************************************/
 
-MacSeparator := ':'        ; how ticked MACs are written: ':' '-' or '' (none)
+MacSeparator := ''         ; how ticked MACs are written: ':' '-' or '' (none)
 
 ; 02:5E:10:AF:33:C8, 02-5E-10-AF-33-C8, 025E.10AF.33C8 or 025E10AF33C8
 MacRx := '(?<![0-9A-Fa-f])(?<![0-9A-Fa-f][:.-])(?:(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}'
