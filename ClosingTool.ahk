@@ -4,16 +4,17 @@
 #Include %A_LineFile%\..\TicketLib.ahk        ; gather data, HTTP
 #Include %A_LineFile%\..\TicketParser.ahk     ; reads start, stop and tech ID from the ticket text
 #Include %A_LineFile%\..\ClosingLib.ahk       ; MAC address and code functions
+#Include %A_LineFile%\..\SmartsheetLib.ahk    ; reads the sheet open in the Smartsheet tab
 #Include *i %A_LineFile%\..\MyFunctions.ahk   ; functions exported from WebManipBuilder.ahk
 
 /************************************************************************
  * Closing Tool
- *   Left:   rows of an Excel file with checkboxes; below it the selected row's ticket details
+ *   Left:   rows of an Excel file or Smartsheet with checkboxes; below it the selected row's ticket details
  *   Middle: tabs, each holding its own browser
  *   Right:  buttons you set up in ButtonClicked() below
  *
  * What you change in the boxes is remembered per row until the tool closes or another
- * file is opened. The Excel file itself is never changed.
+ * file is opened. The Excel file or Smartsheet itself is never changed.
  *
  * Useful bits for your own code:
  *   app.Checked()                every ticked row, as an Array of rows (see below)
@@ -43,6 +44,11 @@ TABS := [
 EXCEL_COLS := {account: 'C', devices: 'G', details: 'H'}  ; column letters; devices and details share one box
 EXCEL_FIRST_ROW := 2                                      ; first row of data (row 1 = headings)
 
+; ---- Smartsheet: the "Load Smartsheet" button reads the sheet that is open in the Smartsheet tab. ----
+; To open your sheet right away, put  SMARTSHEET_URL := 'address of your sheet'  in Codes.ahk (stays out of git).
+SMARTSHEET_URL := 'https://app.smartsheet.com'
+SMARTSHEET_COLS := ['Account Number', 'Impacted Device', 'Additional Details']   ; how the column headings start
+
 ; ---- The "Open in ACSR" button runs this script with the account number as its argument. ----
 ACSR_SCRIPT := A_ScriptDir '\OpenInACSR.ahk'
 
@@ -64,6 +70,7 @@ CodeMap := Map(
 BUTTONS := ['Button 1', 'Button 2', 'Button 3', 'Button 4', 'Button 5',
 	'Button 6', 'Button 7', 'Button 8', 'Button 9', 'Button 10']
 
+TABS.Push({name: 'Smartsheet', url: SMARTSHEET_URL})
 app := ClosingApp(TABS, BUTTONS)
 
 ; ---- What each button does. n = button number (1 = top). ----
@@ -170,6 +177,20 @@ CellText(xl, ws, col, row, v) {
 	return v = Floor(v) ? Format('{:d}', Integer(v)) : String(v)
 }
 
+/** Turns the rows of a Smartsheet into TicketRows. The row ID is the row's place in the sheet as shown. */
+SmartsheetRows(sheet) {
+	rows := [], accounts := 0, good := 0
+	for r in sheet {
+		if r[1] != ''
+			accounts++, good += RegExMatch(r[1], '\d{4}') > 0
+		if r[1] r[2] r[3] != ''
+			rows.Push(TicketRow(A_Index, StrReplace(r[1], '`n', ' '), r[2] (r[2] != '' && r[3] != '' ? '`n' : '') r[3]))
+	}
+	if good * 2 < accounts   ; a wrong column would put wrong data in every row
+		throw Error('Most values in the account number column are not numbers, so the columns do not seem to line up. Nothing was loaded.')
+	return rows
+}
+
 /** One row of the Excel file, with everything the boxes show for it. */
 class TicketRow {
 	Start := '', Stop := '', TechID := '', Note := ''
@@ -259,6 +280,8 @@ class ClosingApp {
 		this.List.OnNotify(-101, (*) => SetTimer(this.selTimer, -1))   ; LVN_ITEMCHANGED: click, arrow keys and code
 		this.openBtn := g.Add('Button', '', 'Open Excel')
 		this.openBtn.OnEvent('Click', (*) => this.ChooseExcel())
+		this.sheetBtn := g.Add('Button', '', 'Load Smartsheet')
+		this.sheetBtn.OnEvent('Click', (*) => this.LoadSmartsheet())
 		this.startLbl := g.Add('Text', '', 'Start row')
 		this.stopLbl := g.Add('Text', '', 'Stop row')
 		this.startRow := g.Add('Edit', 'Number')
@@ -311,16 +334,37 @@ class ClosingApp {
 	ChooseExcel() {
 		this.gui.Opt('+OwnDialogs')
 		path := FileSelect(1, , 'Choose the Excel file', 'Excel files (*.xlsx; *.xlsm; *.xlsb; *.xls)')
-		if path = ''
-			return
+		if path != '' && this._MayReplace()
+			this.LoadExcel(path)
+	}
+
+	/** Asks before a new list replaces changes made in the boxes. */
+	_MayReplace() {
 		this._Store()
+		this.gui.Opt('+OwnDialogs')
 		for row in this.rows
-			if row.Edited {
-				if MsgBox('Opening a file forgets the changes you made in the boxes. Continue?', 'Closing Tool', 'YesNo Icon?') != 'Yes'
-					return
-				break
-			}
-		this.LoadExcel(path)
+			if row.Edited
+				return MsgBox('Loading a new list forgets the changes you made in the boxes. Continue?', 'Closing Tool', 'YesNo Icon?') = 'Yes'
+		return true
+	}
+
+	/** The "Load Smartsheet" button: loads the sheet open in the Smartsheet tab. If it can't be read, the list is left as it was. */
+	LoadSmartsheet() {
+		this.ShowTab('Smartsheet')
+		if !this._MayReplace()
+			return
+		this.sheetBtn.Enabled := false
+		ToolTip("Reading the sheet… don't use the keyboard or mouse.")
+		try {
+			rows := SmartsheetRows(ReadSmartsheet(this.Web['Smartsheet'], SMARTSHEET_COLS))
+			this.LoadRows(rows, 'Smartsheet')
+			this.List.Focus()
+		} catch as e
+			err := e.Message
+		ToolTip()
+		this.sheetBtn.Enabled := true
+		if IsSet(err)
+			MsgBox('Could not load the Smartsheet:`n`n' err, 'Closing Tool', 'Icon!')
 	}
 
 	/** Loads a workbook into the list. If it can't be read, the list is left as it was. */
@@ -349,13 +393,13 @@ class ClosingApp {
 	/** The "Update" button: lists only the rows from Start row to Stop row. Ticks and changes are kept. */
 	UpdateRange() {
 		if !this.rows.Length
-			return ShowTip('Open an Excel file with rows first.', 2000)
+			return ShowTip('Load a list first.', 2000)
 		lo := this.rows[1].Row, hi := this.rows[this.rows.Length].Row
 		first := this.startRow.Value = '' ? lo : Integer(this.startRow.Value)
 		last := this.stopRow.Value = '' ? hi : Integer(this.stopRow.Value)
 		if first > last || first > hi || last < lo {
 			this.gui.Opt('+OwnDialogs')
-			MsgBox('There are no rows from ' first ' to ' last '.`nThis file has data in rows ' lo ' to ' hi '.', 'Closing Tool', 'Icon!')
+			MsgBox('There are no rows from ' first ' to ' last '.`nThis list has data in rows ' lo ' to ' hi '.', 'Closing Tool', 'Icon!')
 			return
 		}
 		this.startRow.Value := first, this.stopRow.Value := last
@@ -684,7 +728,8 @@ class ClosingApp {
 		this.List.Move(x, m, listW, topH)
 		this._FitColumns()
 		sx := x + listW + gap, numW := S(60), y := m
-		this.openBtn.Move(sx, y, sideW, S(28)), y += S(28) + gap
+		halfW := (sideW - gap) // 2
+		this.openBtn.Move(sx, y, halfW, S(28)), this.sheetBtn.Move(sx + halfW + gap, y, halfW, S(28)), y += S(28) + gap
 		this.startLbl.Move(sx, y, numW, lblH), this.stopLbl.Move(sx + numW + gap, y, numW, lblH), y += lblH
 		this.startRow.Move(sx, y, numW, eh), this.stopRow.Move(sx + numW + gap, y, numW, eh)
 		bx := sx + 2 * (numW + gap)
